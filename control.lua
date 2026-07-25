@@ -1,3 +1,5 @@
+local geometry = require("geometry")
+
 local CHUNK_SIZE = 32
 local PADDING_TILES = CHUNK_SIZE
 local MAX_CHUNKS_PER_PLACEMENT = 1024
@@ -194,6 +196,7 @@ end
 
 local function compute_local_bounds(entities, tiles)
   local bounds = {}
+  local local_hub
 
   if tiles ~= nil then
     for _, tile in pairs(tiles) do
@@ -210,6 +213,10 @@ local function compute_local_bounds(entities, tiles)
       local x = pos_x(entity.position)
       local y = pos_y(entity.position)
       if x ~= nil and y ~= nil then
+        if entity.name == "space-platform-hub" and local_hub == nil then
+          local_hub = { x = x, y = y }
+        end
+
         local width, height = get_entity_dimensions(entity.name)
         width, height = rotated_dimensions(width, height, entity.direction)
         include_bounds(bounds, x - width / 2, y - height / 2, x + width / 2, y + height / 2)
@@ -218,90 +225,13 @@ local function compute_local_bounds(entities, tiles)
   end
 
   if bounds.min_x == nil then
-    return nil
+    return nil, nil
   end
 
-  return bounds
+  return bounds, local_hub
 end
 
-local function rotate_point(x, y, direction)
-  if direction == nil or direction == defines.direction.north then
-    return x, y
-  end
-
-  if direction == defines.direction.east then
-    return -y, x
-  end
-
-  if direction == defines.direction.south then
-    return -x, -y
-  end
-
-  if direction == defines.direction.west then
-    return y, -x
-  end
-
-  local angle = direction_radians(direction)
-  local cos = math.cos(angle)
-  local sin = math.sin(angle)
-  return x * cos - y * sin, x * sin + y * cos
-end
-
-local function snap_axis(position, span)
-  local nearest = math.floor(position + 0.5)
-  local half_span = span / 2
-
-  if math.abs(half_span - math.floor(half_span + 0.5)) < 0.001 then
-    return nearest
-  end
-
-  return math.floor(position) + 0.5
-end
-
-local function include_point(bounds, x, y)
-  if bounds.min_x == nil then
-    bounds.min_x = x
-    bounds.min_y = y
-    bounds.max_x = x
-    bounds.max_y = y
-    return
-  end
-
-  bounds.min_x = math.min(bounds.min_x, x)
-  bounds.min_y = math.min(bounds.min_y, y)
-  bounds.max_x = math.max(bounds.max_x, x)
-  bounds.max_y = math.max(bounds.max_y, y)
-end
-
-local function estimate_world_bounds(local_bounds, event, snap_to_grid)
-  local center_x = (local_bounds.min_x + local_bounds.max_x) / 2
-  local center_y = (local_bounds.min_y + local_bounds.max_y) / 2
-  local relative_bounds = {}
-  local corners = {
-    { x = local_bounds.min_x, y = local_bounds.min_y },
-    { x = local_bounds.max_x, y = local_bounds.min_y },
-    { x = local_bounds.max_x, y = local_bounds.max_y },
-    { x = local_bounds.min_x, y = local_bounds.max_y }
-  }
-
-  for _, corner in pairs(corners) do
-    local x = corner.x - center_x
-    local y = corner.y - center_y
-
-    if event.flip_horizontal then
-      x = -x
-    end
-
-    if event.flip_vertical then
-      y = -y
-    end
-
-    x, y = rotate_point(x, y, event.direction)
-    include_point(relative_bounds, x, y)
-  end
-
-  local anchor_x = snap_axis(pos_x(event.position), relative_bounds.max_x - relative_bounds.min_x)
-  local anchor_y = snap_axis(pos_y(event.position), relative_bounds.max_y - relative_bounds.min_y)
+local function get_padding(snap_to_grid, direction)
   local pad_x = PADDING_TILES
   local pad_y = PADDING_TILES
 
@@ -309,42 +239,27 @@ local function estimate_world_bounds(local_bounds, event, snap_to_grid)
     local grid_x = math.abs(pos_x(snap_to_grid) or 0)
     local grid_y = math.abs(pos_y(snap_to_grid) or 0)
 
-    grid_x, grid_y = rotated_dimensions(grid_x, grid_y, event.direction)
+    grid_x, grid_y = rotated_dimensions(grid_x, grid_y, direction)
 
     pad_x = pad_x + grid_x
     pad_y = pad_y + grid_y
   end
 
-  return {
-    min_x = anchor_x + relative_bounds.min_x - pad_x,
-    min_y = anchor_y + relative_bounds.min_y - pad_y,
-    max_x = anchor_x + relative_bounds.max_x + pad_x,
-    max_y = anchor_y + relative_bounds.max_y + pad_y
-  }
+  return { x = pad_x, y = pad_y }
 end
 
-local function is_finite(value)
-  return value == value and value ~= math.huge and value ~= -math.huge
-end
-
-local function are_bounds_finite(bounds)
-  return is_finite(bounds.min_x)
-    and is_finite(bounds.min_y)
-    and is_finite(bounds.max_x)
-    and is_finite(bounds.max_y)
-end
-
-local function chunk_range(world_bounds)
-  if not are_bounds_finite(world_bounds) then
+local function get_platform_hub_position(surface)
+  local platform = surface.platform
+  if platform == nil then
     return nil
   end
 
-  return {
-    min_x = math.floor(world_bounds.min_x / CHUNK_SIZE),
-    min_y = math.floor(world_bounds.min_y / CHUNK_SIZE),
-    max_x = math.ceil(world_bounds.max_x / CHUNK_SIZE) - 1,
-    max_y = math.ceil(world_bounds.max_y / CHUNK_SIZE) - 1
-  }
+  local hub = platform.hub
+  if hub == nil or not hub.valid then
+    return nil
+  end
+
+  return hub.position
 end
 
 local function generate_and_chart_chunks(surface, force, player, range)
@@ -358,31 +273,34 @@ local function generate_and_chart_chunks(surface, force, player, range)
     return
   end
 
-  local chunk_count = width * height
+  local missing_chunks, overflow = geometry.collect_missing_chunks(
+    range,
+    function(chunk)
+      return surface.is_chunk_generated(chunk)
+    end,
+    MAX_CHUNKS_PER_PLACEMENT
+  )
 
-  -- Synchronous chunk generation is intentionally bounded to one 1024-chunk placement.
-  if chunk_count > MAX_CHUNKS_PER_PLACEMENT then
+  -- Collect first so an excessive placement never queues a partial set of requests.
+  if overflow then
     player.print(
-      "Space Platform Blueprint Helper: skipped helper generation for "
-        .. chunk_count
-        .. " chunks; limit is "
+      "Space Platform Blueprint Helper: skipped helper generation for more than "
+        .. MAX_CHUNKS_PER_PLACEMENT
+        .. " missing chunks; limit is "
         .. MAX_CHUNKS_PER_PLACEMENT
         .. "."
     )
     return
   end
 
-  local requested = false
-  for cy = range.min_y, range.max_y do
-    for cx = range.min_x, range.max_x do
-      if not surface.is_chunk_generated({ x = cx, y = cy }) then
-        surface.request_to_generate_chunks({ x = cx * CHUNK_SIZE + CHUNK_SIZE / 2, y = cy * CHUNK_SIZE + CHUNK_SIZE / 2 }, 0)
-        requested = true
-      end
-    end
+  for _, chunk in pairs(missing_chunks) do
+    surface.request_to_generate_chunks(
+      { x = chunk.x * CHUNK_SIZE + CHUNK_SIZE / 2, y = chunk.y * CHUNK_SIZE + CHUNK_SIZE / 2 },
+      0
+    )
   end
 
-  if requested then
+  if #missing_chunks > 0 then
     surface.force_generate_chunk_requests()
   end
 
@@ -417,13 +335,24 @@ local function on_pre_build(event)
   end
 
   local entities, tiles = read_blueprint(blueprint)
-  local local_bounds = compute_local_bounds(entities, tiles)
+  local local_bounds, local_hub = compute_local_bounds(entities, tiles)
   if local_bounds == nil then
     return
   end
 
-  local world_bounds = estimate_world_bounds(local_bounds, event, get_snap_to_grid(blueprint))
-  generate_and_chart_chunks(surface, player.force, player, chunk_range(world_bounds))
+  local world_bounds = geometry.estimate_world_bounds(
+    local_bounds,
+    {
+      position = event.position,
+      direction = event.direction,
+      flip_horizontal = event.flip_horizontal,
+      flip_vertical = event.flip_vertical,
+      local_hub = local_hub,
+      world_hub = get_platform_hub_position(surface)
+    },
+    get_padding(get_snap_to_grid(blueprint), event.direction)
+  )
+  generate_and_chart_chunks(surface, player.force, player, geometry.chunk_range(world_bounds))
 end
 
 script.on_event(defines.events.on_pre_build, on_pre_build)
