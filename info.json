@@ -1,13 +1,10 @@
 {
   "name": "space-platform-blueprint-helper",
-  "version": "0.1.1",
+  "version": "1.0.0",
   "title": "Space Platform Blueprint Helper",
   "author": "Weldawadyathink",
   "factorio_version": "2.1",
-  "dependencies": [
-    "base >= 2.1.12",
-    "space-age"
-  ],
+  "dependencies": ["base >= 2.1.12", "space-age"],
   "description": "Generates and charts missing space platform chunks before large blueprint placement so first-paste ghosts are less likely to be clipped.",
   "homepage": "https://github.com/Weldawadyathink/space-platform-blueprint-helper"
 }
