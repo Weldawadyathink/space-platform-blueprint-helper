@@ -4,6 +4,15 @@ Runtime-only Factorio 2.1 mod for Space Age platforms, targeting the 2.1.12 runt
 
 It does not add settings, data-stage changes, persistent `storage`, migrations, tick handlers, blueprint edits, ghost creation, cursor changes, or placement replay.
 
+## Requirements
+
+- Factorio 2.1.12 or later in the 2.1 runtime family
+- Space Age
+
+## Installation
+
+Install from the Factorio Mod Portal in-game, or place the official versioned release ZIP in Factorio's `mods` directory without extracting or renaming it. The ZIP filename's name and version must match `info.json`, and the archive must contain a single mod directory.
+
 ## Behavior
 
 - Runs only from `defines.events.on_pre_build`.
@@ -33,3 +42,27 @@ Test in Factorio 2.1.12+ with Space Age enabled:
 5. Confirm normal entity placement on platforms and all blueprint placement on planets are unaffected.
 6. Paste an intentionally excessive blueprint area and confirm the warning appears while normal placement still proceeds.
 7. Compare first and immediate second pastes at a fresh edge. If only the second adds outlying ghosts, stop and design a guarded replay fallback as a follow-up.
+
+## Development
+
+Run the geometry tests and Lua syntax checks with Lua 5.2 when available. Other current Lua versions can check the pure geometry module, but the packaged-ZIP Factorio smoke test remains the authoritative runtime check:
+
+```sh
+lua tests/geometry_test.lua
+luac -p control.lua geometry.lua tests/geometry_test.lua
+```
+
+Build and verify the deterministic release archive with Python 3:
+
+```sh
+./scripts/package.sh
+./scripts/package.sh --check
+```
+
+The supplied `sample-blueprint` is repository-only QA data used by the manual matrix. It is intentionally excluded from the release package, along with tests, documentation, and development scripts.
+
+## Project
+
+- Source: https://github.com/Weldawadyathink/space-platform-blueprint-helper
+- Issues: https://github.com/Weldawadyathink/space-platform-blueprint-helper/issues
+- License: [MIT](LICENSE)

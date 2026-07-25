@@ -8,5 +8,6 @@
     "base >= 2.1.12",
     "space-age"
   ],
-  "description": "Generates and charts missing space platform chunks before large blueprint placement so first-paste ghosts are less likely to be clipped."
+  "description": "Generates and charts missing space platform chunks before large blueprint placement so first-paste ghosts are less likely to be clipped.",
+  "homepage": "https://github.com/Weldawadyathink/space-platform-blueprint-helper"
 }

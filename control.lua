@@ -283,13 +283,11 @@ local function generate_and_chart_chunks(surface, force, player, range)
 
   -- Collect first so an excessive placement never queues a partial set of requests.
   if overflow then
-    player.print(
-      "Space Platform Blueprint Helper: skipped helper generation for more than "
-        .. MAX_CHUNKS_PER_PLACEMENT
-        .. " missing chunks; limit is "
-        .. MAX_CHUNKS_PER_PLACEMENT
-        .. "."
-    )
+    player.print({
+      "space-platform-blueprint-helper.chunk-limit-warning",
+      MAX_CHUNKS_PER_PLACEMENT,
+      MAX_CHUNKS_PER_PLACEMENT
+    })
     return
   end
 
