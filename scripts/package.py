@@ -41,11 +41,9 @@ FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 VERSION_RE = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\Z")
-CHANGELOG_VERSION_RE = re.compile(r"Version: ([0-9]+\.[0-9]+\.[0-9]+)\Z")
-CHANGELOG_CATEGORY_RE = re.compile(r"  [^ ].*:\Z")
-CHANGELOG_ENTRY_RE = re.compile(r"    - .+\Z")
-CHANGELOG_CONTINUATION_RE = re.compile(r"      \S.*\Z")
 CHANGELOG_SEPARATOR = "-" * 99
+CHANGELOG_VERSION_PREFIX = "Version: "
+CHANGELOG_DATE_PREFIX = "Date: "
 
 
 class PackageError(RuntimeError):
@@ -87,7 +85,51 @@ def load_manifest(data: bytes) -> dict[str, object]:
     return manifest
 
 
-def newest_changelog_version(data: bytes) -> str:
+def is_category_line(line: str) -> bool:
+    """A category is exactly two spaces, a non-empty name, and a closing colon."""
+    return len(line) >= 4 and line.startswith("  ") and line[2] != " " and line.endswith(":")
+
+
+def is_entry_line(line: str) -> bool:
+    """An entry is exactly four spaces, a dash, a space, and non-empty text."""
+    return line.startswith("    - ") and bool(line[6:].strip())
+
+
+def is_continuation_line(line: str) -> bool:
+    """A continuation of a multi-line entry is exactly six spaces then text."""
+    return len(line) >= 7 and line.startswith("      ") and line[6] != " "
+
+
+def parse_version_line(line: str, number: int) -> str:
+    if not line.startswith(CHANGELOG_VERSION_PREFIX):
+        raise PackageError(f"changelog line {number} must be exactly 'Version: X.Y.Z': {line!r}")
+
+    version = line[len(CHANGELOG_VERSION_PREFIX) :]
+    if not VERSION_RE.fullmatch(version):
+        raise PackageError(f"changelog line {number} has a malformed version: {version!r}")
+
+    parts = tuple(int(part) for part in version.split("."))
+    if parts == (0, 0, 0) or any(part > 65535 for part in parts):
+        raise PackageError(
+            f"changelog line {number} version components must be 0..65535 and not all zero: {version!r}"
+        )
+    return version
+
+
+def parse_changelog(data: bytes) -> list[str]:
+    """Parse changelog.txt against the format the *game* enforces, newest version first.
+
+    The rules are those of the in-game changelog parser, documented at
+    https://lua-api.factorio.com/latest/auxiliary/changelog-format.html. The Mod Portal does
+    not validate this format -- it renders changelog.txt as plain text -- and parse failures
+    surface only in factorio-current.log, so this function is the only gate that catches them.
+
+    Beyond the documented format, two repository policies are enforced: every version section
+    must carry at least one entry, and versions must appear in strictly descending order so
+    that the first one parsed is genuinely the newest. Category names are deliberately not
+    restricted to the categories the game's GUI knows about, because the format explicitly
+    permits any category name.
+    """
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -96,57 +138,113 @@ def newest_changelog_version(data: bytes) -> str:
     lines = text.splitlines()
     if not lines:
         raise PackageError("changelog.txt is empty")
+    if lines[0] != CHANGELOG_SEPARATOR:
+        raise PackageError("changelog line 1 must be exactly 99 dashes")
 
     versions: list[str] = []
-    index = 0
-    while index < len(lines):
-        if lines[index] != CHANGELOG_SEPARATOR:
-            raise PackageError(f"changelog line {index + 1} must be exactly 99 dashes")
-        if index + 1 >= len(lines):
-            raise PackageError("changelog separator must be followed by a version")
+    version: str | None = None
+    version_line = 0
+    category_line = 0
+    expect_version = False
+    saw_date = False
+    saw_category = False
+    saw_entry = False
+    entry_count = 0
 
-        version_match = CHANGELOG_VERSION_RE.fullmatch(lines[index + 1])
-        if version_match is None:
-            raise PackageError(f"changelog line {index + 2} must be 'Version: X.Y.Z'")
-        version = version_match.group(1)
-        if version in versions:
-            raise PackageError(f"changelog version is repeated: {version}")
-        versions.append(version)
-        index += 2
+    def close_category() -> None:
+        if saw_category and not saw_entry:
+            raise PackageError(f"changelog category at line {category_line} has no entries")
 
-        saw_date = False
-        saw_category = False
-        saw_entry = False
-        while index < len(lines) and lines[index] != CHANGELOG_SEPARATOR:
-            line = lines[index]
-            line_number = index + 1
-            if "\t" in line or line.rstrip(" ") != line:
-                raise PackageError(f"changelog line {line_number} contains a tab or trailing whitespace")
+    def close_version() -> None:
+        close_category()
+        if version is not None and entry_count == 0:
+            raise PackageError(f"changelog version {version} at line {version_line} has no entries")
+
+    for number, line in enumerate(lines, 1):
+        if "\t" in line:
+            raise PackageError(f"changelog line {number} contains a tab")
+        if line.rstrip(" ") != line:
+            raise PackageError(f"changelog line {number} has trailing whitespace")
+
+        if line == CHANGELOG_SEPARATOR:
+            if expect_version:
+                raise PackageError(f"changelog separator at line {number} must be preceded by a version")
+            close_version()
+            expect_version = True
+            version = None
+            saw_date = False
+            saw_category = False
+            saw_entry = False
+            entry_count = 0
+            continue
+
+        if expect_version:
+            # The one line the format forbids from being empty.
             if line == "":
-                index += 1
-                continue
-            if line.startswith("Date: "):
-                if saw_date or saw_category or saw_entry or line == "Date: ":
-                    raise PackageError(f"invalid Date line at changelog line {line_number}")
-                saw_date = True
-            elif CHANGELOG_CATEGORY_RE.fullmatch(line):
-                saw_category = True
-                saw_entry = False
-            elif CHANGELOG_ENTRY_RE.fullmatch(line):
-                if not saw_category:
-                    raise PackageError(f"changelog entry has no category at line {line_number}")
-                saw_entry = True
-            elif CHANGELOG_CONTINUATION_RE.fullmatch(line):
-                if not saw_entry:
-                    raise PackageError(f"changelog continuation has no entry at line {line_number}")
-            else:
-                raise PackageError(f"invalid changelog formatting at line {line_number}: {line!r}")
-            index += 1
+                raise PackageError(f"changelog line {number} must be a version, not an empty line")
+            version = parse_version_line(line, number)
+            version_line = number
+            if version in versions:
+                raise PackageError(f"changelog version is repeated: {version}")
+            if versions and tuple(int(p) for p in version.split(".")) >= tuple(
+                int(p) for p in versions[-1].split(".")
+            ):
+                raise PackageError(
+                    f"changelog version {version} at line {number} must be older than {versions[-1]}; "
+                    "versions must be listed newest first"
+                )
+            versions.append(version)
+            expect_version = False
+            continue
 
-        if not saw_category or not saw_entry:
-            raise PackageError(f"changelog version {version} must contain a category and entry")
+        if line == "":
+            continue
 
-    return versions[0]
+        if line.startswith(CHANGELOG_VERSION_PREFIX):
+            raise PackageError(f"changelog version at line {number} must follow a 99-dash separator")
+
+        if line.startswith("Date:"):
+            if saw_date:
+                raise PackageError(f"changelog version {version} has a second Date line at {number}")
+            if saw_category:
+                raise PackageError(f"changelog Date line {number} must come before any category")
+            if not line.startswith(CHANGELOG_DATE_PREFIX) or not line[len(CHANGELOG_DATE_PREFIX) :].strip():
+                raise PackageError(f"changelog line {number} must be 'Date: <date>': {line!r}")
+            saw_date = True
+            continue
+
+        if is_category_line(line):
+            close_category()
+            category_line = number
+            saw_category = True
+            saw_entry = False
+            continue
+
+        if is_entry_line(line):
+            if not saw_category:
+                raise PackageError(f"changelog entry at line {number} has no category")
+            saw_entry = True
+            entry_count += 1
+            continue
+
+        if is_continuation_line(line):
+            if not saw_entry:
+                raise PackageError(f"changelog continuation at line {number} has no entry")
+            continue
+
+        raise PackageError(f"invalid changelog formatting at line {number}: {line!r}")
+
+    if expect_version:
+        raise PackageError("changelog separator at the end of the file must be followed by a version")
+    close_version()
+
+    if not versions:
+        raise PackageError("changelog.txt contains no 'Version: X.Y.Z' section")
+    return versions
+
+
+def newest_changelog_version(data: bytes) -> str:
+    return parse_changelog(data)[0]
 
 
 def png_dimensions(data: bytes) -> tuple[int, int]:
